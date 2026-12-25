@@ -1,0 +1,75 @@
+const PHONE = '21653385329';
+const TZ = 'Africa/Tunis';
+const SERVICES = [['تسريحة شعر',5,30],['تسريحة اللحية',2,15],['غسل',2,10],['ماسك للوجه',3,15],['كيراتين',70,90]]; // الاسم، السعر، المدة بالدقائق
+const PERIODS = [[480,720],[900,1080]]; // 8-12 و 15-18
+const DAYS = [2,3,4,5,6]; // الثلاثاء إلى السبت
+
+function doGet() {
+  return HtmlService.createTemplateFromFile('Index').evaluate()
+    .setTitle('Iheb Coiffeur').addMetaTag('viewport', 'width=device-width, initial-scale=1');
+}
+function getServices() { return SERVICES; }
+
+function sheet_() {
+  const props = PropertiesService.getScriptProperties();
+  const id = props.getProperty('SHEET_ID');
+  const ss = id ? SpreadsheetApp.openById(id) : SpreadsheetApp.create('Iheb Coiffeur - المواعيد');
+  if (!id) props.setProperty('SHEET_ID', ss.getId());
+  let sh = ss.getSheetByName('Reservations');
+  if (!sh) {
+    sh = ss.insertSheet('Reservations');
+    sh.appendRow(['التاريخ','الساعة','المدة','الاسم','الهاتف','الخدمات','المجموع']);
+  }
+  return sh;
+}
+function toMin_(t) { const p = String(t).split(':'); return +p[0] * 60 + +p[1]; }
+function toTime_(m) { return ('0' + Math.floor(m / 60)).slice(-2) + ':' + ('0' + m % 60).slice(-2); }
+function pick_(ids) { return SERVICES.filter((s, i) => ids.indexOf(i) > -1); }
+
+function getSlots(date, ids) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return [];
+  const day = new Date(date + 'T12:00:00Z').getUTCDay();
+  if (DAYS.indexOf(day) < 0) return [];
+  const now = new Date();
+  const today = Utilities.formatDate(now, TZ, 'yyyy-MM-dd');
+  const nowMin = toMin_(Utilities.formatDate(now, TZ, 'HH:mm'));
+  if (date < today) return [];
+  const dur = pick_(ids).reduce((a, s) => a + s[2], 0) || 30;
+  const busy = sheet_().getDataRange().getDisplayValues().slice(1)
+    .filter(r => r[0] === date)
+    .map(r => [toMin_(r[1]), toMin_(r[1]) + Number(r[2])]);
+  const out = [];
+  PERIODS.forEach(p => {
+    for (let m = p[0]; m + dur <= p[1]; m += 30) {
+      if (date === today && m <= nowMin) continue;
+      if (busy.some(b => m < b[1] && m + dur > b[0])) continue;
+      out.push(toTime_(m));
+    }
+  });
+  return out;
+}
+
+function book(d) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const chosen = pick_(d.ids);
+    const name = String(d.name || '').trim().slice(0, 40);
+    const phone = String(d.phone || '').trim().slice(0, 20);
+    if (!chosen.length || !name || !phone) return { ok: false };
+    if (getSlots(d.date, d.ids).indexOf(d.time) < 0) return { ok: false };
+    const dur = chosen.reduce((a, s) => a + s[2], 0);
+    const sum = chosen.reduce((a, s) => a + s[1], 0);
+    const names = chosen.map(s => s[0]).join('، ');
+    const sh = sheet_();
+    const range = sh.getRange(sh.getLastRow() + 1, 1, 1, 7);
+    range.setNumberFormat('@'); // نص عادي
+    range.setValues([[d.date, d.time, String(dur), name, phone, names, String(sum)]]);
+    SpreadsheetApp.flush();
+    const msg = 'مرحبا Iheb، حجزت موعدًا\nالاسم: ' + name + '\nالخدمات: ' + names +
+      '\nالتاريخ: ' + d.date + '\nالساعة: ' + d.time + '\nالمجموع: ' + sum + ' د';
+    return { ok: true, url: 'https://wa.me/' + PHONE + '?text=' + encodeURIComponent(msg) };
+  } finally {
+    lock.releaseLock();
+  }
+}
